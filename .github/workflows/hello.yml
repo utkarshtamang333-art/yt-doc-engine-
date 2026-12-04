@@ -1,0 +1,14 @@
+name: hello
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check secret and tools
+        env:
+          T: ${{ secrets.TEST_SECRET }}
+        run: |
+          if [ -n "$T" ]; then echo "Secret OK"; else echo "Secret MISSING"; fi
+          ffmpeg -version | head -1
+          python3 --version
