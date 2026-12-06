@@ -1,0 +1,137 @@
+name: test-short
+on:
+  workflow_dispatch:
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core espeak-ng
+          pip install kokoro-onnx soundfile numpy requests
+      - name: Download voice model
+        run: |
+          base=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0
+          curl -L -o kokoro.onnx $base/kokoro-v1.0.onnx
+          curl -L -o voices.bin $base/voices-v1.0.bin
+      - name: Make short
+        env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: |
+          cat > script.txt <<'TXT'
+          Creativity is not a magic gift. It is a skill, and science says you can train it. Psychologists measure creativity with divergent thinking tests. For example, how many uses can you find for a brick? The more ideas you produce, the more likely one of them is original. Researchers who study famous creators found something surprising. The most creative people also produce a huge amount of work, including a lot of failures. Quantity gives quality a chance. Next, give your brain breaks. Studies suggest that walking can boost creative thinking, and a good night of sleep can help people spot patterns they missed the day before. Constraints help too. A tight limit, like three colors or ten words, often forces fresh solutions. Finally, mix ideas from different fields. Many breakthroughs come from connecting two things that never met before. So today, set a timer for ten minutes, write down twenty ideas, and keep the strange ones. Creativity grows with practice.
+          TXT
+          cat > make.py <<'PY'
+          import os, re, math, subprocess, requests
+          import numpy as np, soundfile as sf
+          from kokoro_onnx import Kokoro
+
+          TITLE = "How To Be Creative"
+          QUERIES = ["artist painting", "brainstorm ideas", "writing notebook", "creative workspace", "sketching drawing", "walking nature", "colorful paint", "light bulb idea"]
+
+          script = open("script.txt").read().strip().replace("\n", " ")
+          sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', script) if s.strip()]
+
+          kokoro = Kokoro("kokoro.onnx", "voices.bin")
+          audio, events = [], []
+          t, SR = 0.0, 24000
+          for s in sentences:
+              samples, SR = kokoro.create(s, voice="af_heart", speed=1.0, lang="en-us")
+              samples = samples.astype(np.float32)
+              dur = len(samples) / SR
+              events.append((s, t, t + dur))
+              gap = np.zeros(int(SR * 0.3), dtype=np.float32)
+              audio += [samples, gap]
+              t += dur + 0.3
+          total = t
+          sf.write("voice.wav", np.concatenate(audio), SR)
+          print("voice seconds:", round(total, 1))
+
+          def ts(x):
+              h = int(x // 3600)
+              m = int((x % 3600) // 60)
+              s = x % 60
+              return f"{h}:{m:02d}:{s:05.2f}"
+
+          ass = """[Script Info]
+          ScriptType: v4.00+
+          PlayResX: 1080
+          PlayResY: 1920
+          WrapStyle: 0
+
+          [V4+ Styles]
+          Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+          Style: Cap,DejaVu Sans,78,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,420,1
+          Style: Title,DejaVu Sans,70,&H0000D7FF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,60,60,220,1
+
+          [Events]
+          Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+          """
+          ass = "\n".join(line.strip() for line in ass.splitlines()) + "\n"
+          ass += f"Dialogue: 0,{ts(0)},{ts(total)},Title,,0,0,0,,{TITLE}\n"
+          for text, a, b in events:
+              words = text.split()
+              chunks = [" ".join(words[i:i + 5]) for i in range(0, len(words), 5)]
+              tc = sum(len(c) for c in chunks)
+              cur = a
+              for c in chunks:
+                  d = (b - a) * len(c) / tc
+                  ass += f"Dialogue: 0,{ts(cur)},{ts(cur + d)},Cap,,0,0,0,,{c}\n"
+                  cur += d
+          open("subs.ass", "w").write(ass)
+
+          key = os.environ["PIXABAY_API_KEY"]
+          n = max(4, math.ceil(total / 6))
+          seg = total / n
+          clips, credits, seen = [], [], set()
+          for q in QUERIES:
+              r = requests.get("https://pixabay.com/api/videos/", params={"key": key, "q": q, "per_page": 10}, timeout=30)
+              if r.status_code != 200:
+                  continue
+              taken = 0
+              for h in r.json().get("hits", []):
+                  if h["id"] in seen or taken >= 2:
+                      continue
+                  v = h["videos"]
+                  pick = v.get("medium") or v.get("small") or v.get("tiny")
+                  if not pick or not pick.get("url"):
+                      continue
+                  seen.add(h["id"])
+                  clips.append(pick["url"])
+                  credits.append("Video: Pixabay user " + h["user"] + " - " + h["pageURL"])
+                  taken += 1
+              if len(clips) >= n:
+                  break
+          if not clips:
+              raise SystemExit("No clips found")
+          print("clips:", len(clips), "segments:", n)
+          open("credit.txt", "w").write("\n".join(credits) + "\n")
+
+          with open("list.txt", "w") as lst:
+              for i in range(n):
+                  u = clips[i % len(clips)]
+                  open(f"c{i}.mp4", "wb").write(requests.get(u, timeout=120).content)
+                  subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", f"c{i}.mp4", "-t", f"{seg:.2f}",
+                                  "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1",
+                                  "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", f"s{i}.mp4"], check=True)
+                  lst.write(f"file 's{i}.mp4'\n")
+
+          subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt", "-i", "voice.wav",
+                          "-vf", "ass=subs.ass:fontsdir=/usr/share/fonts/truetype/dejavu",
+                          "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                          "-c:a", "aac", "-shortest", "short.mp4"], check=True)
+          print("done")
+          PY
+          python make.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-short
+          path: |
+            short.mp4
+            credit.txt
+            script.txt
+            subs.ass
