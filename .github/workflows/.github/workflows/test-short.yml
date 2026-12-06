@@ -1,0 +1,50 @@
+name: test-short
+on:
+  workflow_dispatch:
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          pip install piper-tts requests
+      - name: Download voice
+        run: |
+          mkdir -p voice
+          base=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium
+          curl -L -o voice/v.onnx $base/en_US-lessac-medium.onnx
+          curl -L -o voice/v.onnx.json $base/en_US-lessac-medium.onnx.json
+      - name: Make short
+        env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: |
+          cat > script.txt <<'TXT'
+          Saturn is the sixth planet from the Sun, and the second largest in our solar system. Its famous rings are made mostly of water ice. The pieces range from tiny grains of dust to chunks as big as houses. Even though the rings stretch for hundreds of thousands of kilometers, they are incredibly thin, often just tens of meters thick. Saturn itself is a giant ball of hydrogen and helium. It is so light that its average density is lower than water. A day on Saturn lasts only about ten and a half hours, but one year takes about twenty nine Earth years. The planet has more than two hundred moons. Titan, the largest, is bigger than the planet Mercury and has a thick atmosphere. Tiny Enceladus shoots jets of water from its icy surface. NASA's Cassini spacecraft explored this world from two thousand four to two thousand seventeen. Scientists think the rings may slowly fade away over the next few hundred million years. So we are lucky to be alive while they shine.
+          TXT
+          python -m piper --model voice/v.onnx --output_file voice.wav < script.txt
+          python - <<'PY'
+          import os, sys, requests
+          k = os.environ["PIXABAY_API_KEY"]
+          r = requests.get("https://pixabay.com/api/videos/", params={"key": k, "q": "galaxy space", "per_page": 5}, timeout=30)
+          r.raise_for_status()
+          hits = r.json()["hits"]
+          if not hits:
+              sys.exit("No videos found")
+          v = hits[0]["videos"]
+          url = (v.get("medium") or v.get("small") or v["tiny"])["url"]
+          open("clip.mp4", "wb").write(requests.get(url, timeout=120).content)
+          open("credit.txt", "w").write("Video: Pixabay user " + hits[0]["user"] + " - " + hits[0]["pageURL"] + "\n")
+          print("clip downloaded")
+          PY
+          ffmpeg -y -stream_loop -1 -i clip.mp4 -i voice.wav -shortest -map 0:v -map 1:a -vf "scale=-2:1920,crop=1080:1920,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='Saturn Facts':fontcolor=white:fontsize=90:x=(w-text_w)/2:y=200:box=1:boxcolor=black@0.5:boxborderw=20" -c:v libx264 -pix_fmt yuv420p -c:a aac short.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-short
+          path: |
+            short.mp4
+            credit.txt
