@@ -1,0 +1,50 @@
+name: test-pictures
+on:
+  workflow_dispatch:
+jobs:
+  pics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Make pictures
+        run: |
+          pip install requests pillow
+          cat > pics.py <<'PY'
+          import time, urllib.parse, requests, io
+          from PIL import Image
+          STYLE = "flat vector cartoon illustration, simple shapes, bright colors, clean thick outlines, white background, no text"
+          SCENES = [
+              "a smiling lightbulb character with arms and legs thinking",
+              "a cartoon person walking in a green park with ideas floating above their head",
+              "a cartoon brain sitting at a desk drawing colorful shapes",
+          ]
+          for i, scene in enumerate(SCENES, 1):
+              prompt = scene + ", " + STYLE
+              url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
+              params = {"width": 768, "height": 1344, "model": "flux", "nologo": "true", "seed": 7}
+              ok = False
+              for attempt in range(4):
+                  try:
+                      r = requests.get(url, params=params, timeout=180)
+                      ctype = r.headers.get("content-type", "")
+                      print(i, attempt, r.status_code, ctype, len(r.content))
+                      if r.status_code == 200 and ctype.startswith("image"):
+                          Image.open(io.BytesIO(r.content)).convert("RGB").save(f"pic{i}.jpg")
+                          ok = True
+                          break
+                      print(r.text[:200])
+                  except Exception as e:
+                      print("error:", e)
+                  time.sleep(20)
+              if not ok:
+                  print("FAILED picture", i)
+              time.sleep(16)
+          PY
+          python pics.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-pictures
+          path: pic*.jpg
+          if-no-files-found: error
